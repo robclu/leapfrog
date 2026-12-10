@@ -835,10 +835,12 @@ where
     }
 }
 
-// This is safe to be send if the hasher and allocator are send, since the pointer
-// to the table is not thread-local and can be sent between threads.
+// This is safe to be send if the keys, values, hasher, and allocator are send,
+// since the pointer to the table is not thread-local and can be sent between threads.
 unsafe impl<K, V, H, A> Send for HashMap<K, V, H, A>
 where
+    K: Send,
+    V: Send,
     H: BuildHasher + Send,
     A: Allocator + Send,
 {
