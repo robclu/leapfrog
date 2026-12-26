@@ -533,25 +533,30 @@ where
     {
         debug_assert!(hash != null_hash());
 
-        let buckets = self.get_table().bucket_slice();
-        let size_mask = self.get_table().size_mask;
+        let table = self.get_table();
+        let buckets = table.bucket_slice();
+        let size_mask = table.size_mask;
 
         let mut index = hash as usize;
-        let cell = Self::get_cell(buckets, index, size_mask);
+        let bucket = &buckets[Self::get_bucket_index(index, size_mask)];
+        let cell_index = Self::get_cell_index(index);
+        let cell = &bucket.cells[cell_index];
         if cell.hash == hash && key.eq(cell.key.borrow()) {
             return Some((&cell.key, &cell.value));
         }
 
         // Now we need to follow the probe chain for the bucket.
-        let mut delta = Self::get_first_delta(buckets, index, size_mask);
+        let mut delta = bucket.deltas[cell_index];
         while delta != 0 {
             index += delta as usize;
-            let cell = Self::get_cell(buckets, index, size_mask);
+            let bucket = &buckets[Self::get_bucket_index(index, size_mask)];
+            let cell_index = Self::get_cell_index(index);
+            let cell = &bucket.cells[cell_index];
             if cell.hash == hash && key.eq(cell.key.borrow()) {
                 return Some((&cell.key, &cell.value));
             }
 
-            delta = Self::get_second_delta(buckets, index, size_mask);
+            delta = bucket.deltas[cell_index + 4];
         }
 
         None
@@ -572,34 +577,28 @@ where
         debug_assert!(hash != null_hash());
 
         let mut index = hash as usize;
-        let mut delta = 0u8;
-        let mut found = false;
-
-        let cell = Self::get_cell(buckets, index, size_mask);
+        let mut bucket_index = Self::get_bucket_index(index, size_mask);
+        let mut cell_index = Self::get_cell_index(index);
+        let bucket = &buckets[bucket_index];
+        let cell = &bucket.cells[cell_index];
         if cell.hash == hash && key.eq(cell.key.borrow()) {
-            found = true;
-        } else {
-            delta = Self::get_first_delta(buckets, index, size_mask);
+            return Some(&mut buckets[bucket_index].cells[cell_index].value);
         }
 
-        // If we have found the correct hash, then we will just skip this,
-        // otherwise we need to search the probe chain and see if we find
-        // something
-        while !found && delta != 0 {
+        let mut delta = bucket.deltas[cell_index];
+        while delta != 0 {
             index += delta as usize;
-            let cell = Self::get_cell(buckets, index, size_mask);
+            bucket_index = Self::get_bucket_index(index, size_mask);
+            cell_index = Self::get_cell_index(index);
+            let bucket = &buckets[bucket_index];
+            let cell = &bucket.cells[cell_index];
             if cell.hash == hash && key.eq(cell.key.borrow()) {
-                found = true;
-                break;
+                return Some(&mut buckets[bucket_index].cells[cell_index].value);
             }
-            delta = Self::get_second_delta(buckets, index, size_mask);
+            delta = bucket.deltas[cell_index + 4];
         }
 
-        if found {
-            Some(&mut Self::get_cell_mut(buckets, index, size_mask).value)
-        } else {
-            None
-        }
+        None
     }
 
     /// Moves the current map buckets into a larger container of buckets, where
