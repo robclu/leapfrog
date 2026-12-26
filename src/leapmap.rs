@@ -637,31 +637,39 @@ where
         Q: ?Sized + Hash + Eq,
     {
         let mut index = hash as usize & size_mask;
-        let cell = get_cell(buckets, index, size_mask);
+        let bucket = &buckets[get_bucket_index(index, size_mask)];
+        let cell_index = get_cell_index(index);
+        let cell = &bucket.cells[cell_index];
         let probe_hash = cell.hash.load(Ordering::Relaxed);
-        let probe_key = cell.key.load(Ordering::Relaxed);
-        if hash == probe_hash && key.eq(probe_key.borrow()) {
-            return Some(cell);
+        if hash == probe_hash {
+            let probe_key = cell.key.load(Ordering::Relaxed);
+            if key.eq(probe_key.borrow()) {
+                return Some(cell);
+            }
         } else if probe_hash == null_hash() {
             return None;
         }
 
         // Otherwise we have to follow the probe chain:
-        let mut delta = get_first_delta(buckets, index, size_mask).load(Ordering::Relaxed);
+        let mut delta = bucket.deltas[cell_index].load(Ordering::Relaxed);
         while delta != 0 {
             index = (index + delta as usize) & size_mask;
-            let cell = get_cell(buckets, index, size_mask);
+            let bucket = &buckets[get_bucket_index(index, size_mask)];
+            let cell_index = get_cell_index(index);
+            let cell = &bucket.cells[cell_index];
             let probe_hash = cell.hash.load(Ordering::Relaxed);
-            let probe_key = cell.key.load(Ordering::Relaxed);
 
             // NOTE: It's possible that a concurrent insert memory reordering
             //       causes probe_hash to be default, but we don't need to check
             //       for that case, and we can just follow the probe chain.
-            if probe_hash == hash && key.eq(probe_key.borrow()) {
-                return Some(cell);
+            if probe_hash == hash {
+                let probe_key = cell.key.load(Ordering::Relaxed);
+                if key.eq(probe_key.borrow()) {
+                    return Some(cell);
+                }
             }
 
-            delta = get_second_delta(buckets, index, size_mask).load(Ordering::Relaxed);
+            delta = bucket.deltas[cell_index + 4].load(Ordering::Relaxed);
         }
 
         None
@@ -687,7 +695,6 @@ where
                 return None;
             }
 
-            let key = cell.key.load(Ordering::Relaxed);
             match cell.value.compare_exchange(
                 value,
                 V::null(),
@@ -708,6 +715,7 @@ where
 
                     // There is a migration, so we can't erase. Help finish the
                     // migration:
+                    let key = cell.key.load(Ordering::Relaxed);
                     let hash = cell.hash.load(Ordering::Relaxed);
                     loop {
                         self.participate_in_migration();
@@ -1056,8 +1064,7 @@ where
 
         // Hash already in table, check if the keys match, if they do then we
         // can exchange and return the value.
-        let probe_key = cell.key.load(Ordering::Relaxed);
-        if probe_hash == hash && probe_key.eq(key.borrow()) {
+        if probe_hash == hash && cell.key.load(Ordering::Relaxed).eq(key.borrow()) {
             let old_value = cell.value.load(Ordering::Acquire);
 
             // Check if the table is being moved:
@@ -1113,8 +1120,7 @@ where
 
                 // Only hashes in the same bucket can be linked.
                 debug_assert!((probe_hash ^ hash) as usize & size_mask == 0);
-                let probe_key = cell.key.load(Ordering::Relaxed);
-                if probe_hash == hash && probe_key.eq(key.borrow()) {
+                if probe_hash == hash && cell.key.load(Ordering::Relaxed).eq(key.borrow()) {
                     let old_value = cell.value.load(Ordering::Acquire);
 
                     // Check if the table is being moved:
@@ -1174,8 +1180,7 @@ where
 
                     // Check for the same hash, so we can replace:
                     let x = hash ^ probe_hash;
-                    let probe_key = cell.key.load(Ordering::Relaxed);
-                    if x == 0 && probe_key == *key {
+                    if x == 0 && cell.key.load(Ordering::Relaxed) == *key {
                         let old_value = cell.value.load(Ordering::Acquire);
 
                         if must_update || old_value.is_null() {
@@ -1435,31 +1440,6 @@ fn get_delta<K, V>(
     let bucket_index = get_bucket_index(index, size_mask);
     let cell_index = get_cell_index(index);
     &buckets[bucket_index].deltas[cell_index + offset]
-}
-
-/// Gets the first delta value for the cell assosciated with the `index` into
-/// the bucket slice.
-#[inline]
-fn get_first_delta<K, V>(buckets: &[Bucket<K, V>], index: usize, size_mask: usize) -> &AtomicU8 {
-    let bucket_index = get_bucket_index(index, size_mask);
-    let cell_index = get_cell_index(index);
-    &buckets[bucket_index].deltas[cell_index]
-}
-
-/// Gets the first delta value for a cell with the given `index`. The first
-/// delta value gives the offset to the start of the probe chain for bucket
-/// assosciated with the `index`.
-///
-/// # Arguments
-///
-/// * `buckets`   - The buckets to find the cell in.
-/// * `index`     - The raw index value to convert to a bucket and cell index.
-/// * `size_mask` - A mask for the number of elements in the buckets.
-#[inline]
-fn get_second_delta<K, V>(buckets: &[Bucket<K, V>], index: usize, size_mask: usize) -> &AtomicU8 {
-    let bucket_index = get_bucket_index(index, size_mask);
-    let cell_index = get_cell_index(index);
-    &buckets[bucket_index].deltas[cell_index + 4]
 }
 
 /// Gets the index of the bucket for a raw `index` value, which `size_mask` is
